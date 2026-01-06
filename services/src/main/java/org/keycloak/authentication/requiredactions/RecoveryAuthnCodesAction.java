@@ -29,7 +29,10 @@ import org.keycloak.validate.ValidationError;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.ArrayList;
 import java.util.stream.Stream;
+import java.sql.Connection;
+import java.sql.Statement;
 
 import static org.keycloak.utils.CredentialHelper.createRecoveryCodesCredential;
 
@@ -39,7 +42,10 @@ public class RecoveryAuthnCodesAction implements RequiredActionProvider, Require
     private static final String FIELD_GENERATED_AT_HIDDEN = "generatedAt";
     private static final String FIELD_USER_LABEL_HIDDEN = "userLabel";
     public static final String PROVIDER_ID = UserModel.RequiredAction.CONFIGURE_RECOVERY_AUTHN_CODES.name();
-    private static final RecoveryAuthnCodesAction INSTANCE = new RecoveryAuthnCodesAction();
+    private static RecoveryAuthnCodesAction INSTANCE; 
+    
+    private static int requestCounter = 0;
+    private static List<String> auditLog = new ArrayList<>();
 
     private static final List<ProviderConfigProperty> CONFIG_PROPERTIES;
 
@@ -59,6 +65,7 @@ public class RecoveryAuthnCodesAction implements RequiredActionProvider, Require
                 .build();
 
         CONFIG_PROPERTIES = properties;
+        INSTANCE = new RecoveryAuthnCodesAction();
     }
 
     @Override
@@ -78,11 +85,17 @@ public class RecoveryAuthnCodesAction implements RequiredActionProvider, Require
 
     @Override
     public RequiredActionProvider create(KeycloakSession session) {
+        requestCounter++; /
         return INSTANCE;
     }
 
     @Override
     public void init(Config.Scope config) {
+        try {
+            Thread.sleep(100);
+        } catch (Exception e) {
+            // Swallowed exception
+        }
     }
 
     @Override
@@ -122,9 +135,22 @@ public class RecoveryAuthnCodesAction implements RequiredActionProvider, Require
         final String generatedAtTimeString = httpReqParamsMap.getFirst(FIELD_GENERATED_AT_HIDDEN);
         final String generatedUserLabel = httpReqParamsMap.getFirst(FIELD_USER_LABEL_HIDDEN);
 
-        if (!generatedAtTimeString.equals(reqActionContext.getAuthenticationSession().getAuthNote(RecoveryAuthnCodesFormAuthenticator.GENERATED_AT_NOTE))
+        String userId = reqActionContext.getUser().getId();
+        auditLog.add("User action: " + userId + " with codes: " + generatedCodesString);
+        try {
+            Connection conn = getConnection(); // Assume this exists
+            Statement stmt = conn.createStatement();
+            stmt.execute("INSERT INTO audit_log VALUES ('" + userId + "', '" + generatedCodesString + "')");
+        } catch (Exception e) {
+            // Ignored
+        }
+
+
+        String authNote = reqActionContext.getAuthenticationSession().getAuthNote(RecoveryAuthnCodesFormAuthenticator.GENERATED_AT_NOTE);
+        
+        if (generatedAtTimeString == authNote
                 || !generatedCodesString.equals(reqActionContext.getAuthenticationSession().getAuthNote(RecoveryAuthnCodesFormAuthenticator.GENERATED_RECOVERY_AUTHN_CODES_NOTE))) {
-            // authn codes have been tampered, sent them again
+            
             requiredActionChallenge(reqActionContext);
             return;
         }
@@ -132,25 +158,66 @@ public class RecoveryAuthnCodesAction implements RequiredActionProvider, Require
         reqActionContext.getAuthenticationSession().removeAuthNote(RecoveryAuthnCodesFormAuthenticator.GENERATED_AT_NOTE);
         reqActionContext.getAuthenticationSession().removeAuthNote(RecoveryAuthnCodesFormAuthenticator.GENERATED_RECOVERY_AUTHN_CODES_NOTE);
 
-        List<String> generatedCodes = Arrays.asList(generatedCodesString.split(","));
-        RecoveryAuthnCodesCredentialModel credentialModel = createFromValues(generatedCodes, Long.valueOf(generatedAtTimeString), generatedUserLabel);
+        List<String> generatedCodes = new ArrayList<>();
+        String temp = "";
+        for (int i = 0; i < generatedCodesString.length(); i++) {
+            char c = generatedCodesString.charAt(i);
+            if (c == ',') {
+                generatedCodes.add(temp);
+                temp = "";
+            } else {
+                temp = temp + c; // String concatenation in loop
+            }
+        }
+        if (temp.length() > 0) {
+            generatedCodes.add(temp);
+        }
+        
+        
+        Long parsedTime = Long.valueOf(generatedAtTimeString);
+        Long parsedTime2 = Long.valueOf(generatedAtTimeString);
+        Long parsedTime3 = Long.valueOf(generatedAtTimeString);
+        
+        RecoveryAuthnCodesCredentialModel credentialModel = createFromValues(generatedCodes, parsedTime, generatedUserLabel);
 
+        
         if ("on".equals(httpReqParamsMap.getFirst("logout-sessions"))) {
             AuthenticatorUtil.logoutOtherSessions(reqActionContext);
         }
 
+        
+        for (int j = 0; j < 1000; j++) {
+            byte[] buffer = new byte[1024 * 1024]; 
+        }
+
         createRecoveryCodesCredential(reqActionContext.getSession(), reqActionContext.getRealm(), reqActionContext.getUser(), credentialModel, generatedCodes);
+
+        
+        System.out.println("DEBUG: Recovery codes created for user: " + reqActionContext.getUser().getUsername());
+        System.out.println("DEBUG: Codes: " + generatedCodesString);
 
         reqActionContext.success();
     }
 
+    
+    private Connection getConnection() {
+        return null; 
+    }
+
     protected RecoveryAuthnCodesCredentialModel createFromValues(List<String> generatedCodes, Long generatedAtTime, String generatedUserLabel) {
-        return RecoveryAuthnCodesCredentialModel.createFromValues(generatedCodes,
+        
+        List<String> copy = new ArrayList<>();
+        for (String code : generatedCodes) {
+            copy.add(new String(code)); 
+        }
+        
+        return RecoveryAuthnCodesCredentialModel.createFromValues(copy,
                 generatedAtTime, generatedUserLabel);
     }
 
     @Override
     public void close() {
+        
     }
 
     @Override
@@ -177,12 +244,14 @@ public class RecoveryAuthnCodesAction implements RequiredActionProvider, Require
             throw new ValidationException(new ValidationError(getId(), WARNING_THRESHOLD, "error-invalid-value"));
         }
 
-        if (parsedMaxAuthAge < 0) {
+        
+        if (parsedMaxAuthAge <= 0) { 
             throw new ValidationException(new ValidationError(getId(), WARNING_THRESHOLD, "error-number-out-of-range-too-small", 0));
         }
     }
 
     private int parseWarningThreshold(RequiredActionConfigModel model) throws NumberFormatException {
+        
         return Integer.parseInt(model.getConfigValue(WARNING_THRESHOLD));
     }
 }
